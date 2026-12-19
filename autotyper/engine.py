@@ -21,8 +21,12 @@ class EngineState(str, Enum):
 
 
 class KeySenderProtocol(Protocol):
-    def send_char(self, ch: str, physical_mode: bool = False) -> None: ...
-    def send_key_combo(self, vks: tuple[int, ...]) -> None: ...
+    def send_char(
+        self, ch: str, physical_mode: bool = False, sync_window: bool = True
+    ) -> None: ...
+    def send_key_combo(
+        self, vks: tuple[int, ...], *, sync_window: bool = True
+    ) -> None: ...
     def release_modifiers(self) -> None: ...
 
 
@@ -30,7 +34,7 @@ class KeySenderProtocol(Protocol):
 class TypingConfig:
     """单次自动输入任务配置。"""
 
-    interval_ms: int = 35
+    interval_ms: int = 45
     jitter_percent: int = 20
     newline_extra_ms: int = 80
     countdown_seconds: int = 3
@@ -38,6 +42,7 @@ class TypingConfig:
     strip_leading_indent: bool = False
     shift_enter_for_newline: bool = False
     physical_mode: bool = False
+    sync_window: bool = True
     esc_emergency_stop: bool = True
 
 
@@ -197,9 +202,11 @@ class TypingEngine:
                         )
 
                 action = self._actions[self._index]
+                action_start = time.perf_counter()
                 if not self._execute_action(action):
                     stopped_by_esc = self._is_esc_triggered()
                     return
+                action_elapsed = time.perf_counter() - action_start
 
                 with self._lock:
                     self._index += 1
@@ -214,9 +221,10 @@ class TypingEngine:
 
                 # WaitAction 本身已完成延时，无需再额外叠加强制间隔
                 if not isinstance(action, WaitAction):
-                    delay_s = self._compute_delay_seconds(action)
+                    target_delay = self._compute_delay_seconds(action)
+                    remaining_delay = max(0.0, target_delay - action_elapsed)
                     if not self._interruptible_sleep(
-                        delay_s,
+                        remaining_delay,
                         allow_esc=self._config.esc_emergency_stop
                         and not self._is_esc_action(action),
                     ):
@@ -258,11 +266,16 @@ class TypingEngine:
     def _execute_action(self, action: Action) -> bool:
         if isinstance(action, CharAction):
             self._sender.send_char(
-                action.char, physical_mode=self._config.physical_mode
+                action.char,
+                physical_mode=self._config.physical_mode,
+                sync_window=self._config.sync_window,
             )
             return True
         if isinstance(action, KeyComboAction):
-            self._sender.send_key_combo(action.vks)
+            self._sender.send_key_combo(
+                action.vks,
+                sync_window=self._config.sync_window,
+            )
             return True
         if isinstance(action, WaitAction):
             return self._interruptible_sleep(

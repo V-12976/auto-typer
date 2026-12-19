@@ -69,15 +69,13 @@ class AutoTyperApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title(f"{__app_name__} v{__version__}")
-        self.root.geometry("760x710")
-        self.root.minsize(650, 590)
 
         self._apply_icon()
         self._configure_styles()
 
         # 状态变量
         self.var_topmost = tk.BooleanVar(value=True)
-        self.var_interval_ms = tk.IntVar(value=35)
+        self.var_interval_ms = tk.IntVar(value=45)
         self.var_jitter_pct = tk.IntVar(value=20)
         self.var_newline_ms = tk.IntVar(value=80)
         self.var_countdown_s = tk.IntVar(value=3)
@@ -86,6 +84,7 @@ class AutoTyperApp:
         self.var_strip_indent = tk.BooleanVar(value=False)
         self.var_shift_enter = tk.BooleanVar(value=False)
         self.var_physical_mode = tk.BooleanVar(value=False)
+        self.var_sync_window = tk.BooleanVar(value=True)
         self.var_esc_stop = tk.BooleanVar(value=True)
 
         self.var_stats = tk.StringVar(value="字数: 0 | 行数: 0 | 预计耗时: 0.0 秒")
@@ -107,7 +106,7 @@ class AutoTyperApp:
 
         self._build_ui()
         self._apply_topmost()
-        self._center_window()
+        self._fit_and_center_window()
         self._bind_events()
 
         self.hotkeys.start()
@@ -279,7 +278,7 @@ class AutoTyperApp:
             relief="flat",
             padx=8,
             pady=6,
-            height=11,
+            height=9,
         )
         scrollbar = ttk.Scrollbar(text_wrap, orient=tk.VERTICAL, command=self.text_box.yview)
         self.text_box.configure(yscrollcommand=scrollbar.set)
@@ -290,42 +289,46 @@ class AutoTyperApp:
         settings_card = ttk.LabelFrame(container, text=" 输入设置 ", style="Card.TLabelframe", padding=(10, 8))
         settings_card.pack(fill=tk.X, pady=(0, 10))
 
-        # 3.1 预设与数值参数行
-        speed_row = ttk.Frame(settings_card, style="Card.TFrame")
-        speed_row.pack(fill=tk.X, pady=(0, 8))
+        # 3.1 速度预设与倒计时行
+        preset_row = ttk.Frame(settings_card, style="Card.TFrame")
+        preset_row.pack(fill=tk.X, pady=(0, 6))
 
-        ttk.Label(speed_row, text="速度预设:", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Label(preset_row, text="速度预设:", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 6))
         for label, ms, jit, nl in (
-            ("极速", 10, 10, 30),
-            ("快速", 25, 20, 60),
-            ("适中", 45, 25, 100),
-            ("稳妥", 80, 25, 140),
+            ("极速", 18, 10, 40),
+            ("快速", 35, 15, 70),
+            ("适中", 50, 20, 100),
+            ("稳妥", 90, 25, 150),
         ):
             ttk.Button(
-                speed_row,
+                preset_row,
                 text=label,
                 style="Preset.TButton",
                 command=lambda m=ms, j=jit, n=nl: self._apply_preset(m, j, n),
-            ).pack(side=tk.LEFT, padx=(0, 4))
+            ).pack(side=tk.LEFT, padx=(0, 6))
 
-        ttk.Label(speed_row, text="  间隔(ms):", style="Card.TLabel").pack(side=tk.LEFT, padx=(6, 2))
-        ttk.Spinbox(speed_row, from_=0, to=2000, increment=5, width=5, textvariable=self.var_interval_ms).pack(side=tk.LEFT)
+        ttk.Label(preset_row, text="启动倒计时(秒):", style="Card.TLabel").pack(side=tk.LEFT, padx=(14, 4))
+        ttk.Spinbox(preset_row, from_=0, to=15, increment=1, width=4, textvariable=self.var_countdown_s).pack(side=tk.LEFT)
 
-        ttk.Label(speed_row, text=" 抖动(%):", style="Card.TLabel").pack(side=tk.LEFT, padx=(8, 2))
-        ttk.Spinbox(speed_row, from_=0, to=60, increment=5, width=4, textvariable=self.var_jitter_pct).pack(side=tk.LEFT)
+        # 3.2 精细节奏参数行
+        timing_row = ttk.Frame(settings_card, style="Card.TFrame")
+        timing_row.pack(fill=tk.X, pady=(0, 8))
 
-        ttk.Label(speed_row, text=" 换行停顿(ms):", style="Card.TLabel").pack(side=tk.LEFT, padx=(8, 2))
-        ttk.Spinbox(speed_row, from_=0, to=2000, increment=20, width=5, textvariable=self.var_newline_ms).pack(side=tk.LEFT)
+        ttk.Label(timing_row, text="单字间隔(ms):", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Spinbox(timing_row, from_=0, to=2000, increment=5, width=6, textvariable=self.var_interval_ms).pack(side=tk.LEFT)
 
-        ttk.Label(speed_row, text=" 倒计时(秒):", style="Card.TLabel").pack(side=tk.LEFT, padx=(8, 2))
-        ttk.Spinbox(speed_row, from_=0, to=15, increment=1, width=3, textvariable=self.var_countdown_s).pack(side=tk.LEFT)
+        ttk.Label(timing_row, text="随机抖动(%):", style="Card.TLabel").pack(side=tk.LEFT, padx=(14, 4))
+        ttk.Spinbox(timing_row, from_=0, to=60, increment=5, width=5, textvariable=self.var_jitter_pct).pack(side=tk.LEFT)
 
-        # 3.2 功能复选框（两行整洁网格）
+        ttk.Label(timing_row, text="换行停顿(ms):", style="Card.TLabel").pack(side=tk.LEFT, padx=(14, 4))
+        ttk.Spinbox(timing_row, from_=0, to=2000, increment=20, width=6, textvariable=self.var_newline_ms).pack(side=tk.LEFT)
+
+        # 3.3 功能复选框（三行整洁网格）
         opts_frame = ttk.Frame(settings_card, style="Card.TFrame")
         opts_frame.pack(fill=tk.X)
 
         tag_row = ttk.Frame(opts_frame, style="Card.TFrame")
-        tag_row.grid(row=0, column=0, sticky="w", padx=(0, 16), pady=(0, 4))
+        tag_row.grid(row=0, column=0, sticky="w", padx=(0, 18), pady=(0, 4))
         ttk.Checkbutton(
             tag_row,
             text="解析按键指令（如 {ENTER}、{CTRL+A}、{WAIT:500}）",
@@ -353,7 +356,7 @@ class AutoTyperApp:
             variable=self.var_strip_indent,
             command=self._update_stats,
             style="Card.TCheckbutton",
-        ).grid(row=1, column=0, sticky="w", padx=(0, 16), pady=(0, 4))
+        ).grid(row=1, column=0, sticky="w", padx=(0, 18), pady=(0, 4))
 
         ttk.Checkbutton(
             opts_frame,
@@ -364,10 +367,17 @@ class AutoTyperApp:
 
         ttk.Checkbutton(
             opts_frame,
-            text="物理按键兼容模式（仅当目标软件不接收 Unicode 时勾选）",
+            text="防乱码同步模式（等待目标窗口响应后再发下一字，推荐）",
+            variable=self.var_sync_window,
+            style="Card.TCheckbutton",
+        ).grid(row=2, column=0, sticky="w", padx=(0, 18))
+
+        ttk.Checkbutton(
+            opts_frame,
+            text="物理按键兼容模式（ASCII 走虚拟键）",
             variable=self.var_physical_mode,
             style="Card.TCheckbutton",
-        ).grid(row=2, column=0, columnspan=2, sticky="w")
+        ).grid(row=2, column=1, sticky="w")
 
         # --- 4. 进度与状态区 ---
         status_card = ttk.Frame(container, style="Card.TFrame", padding=(12, 10))
@@ -464,15 +474,27 @@ class AutoTyperApp:
         for var in (self.var_interval_ms, self.var_newline_ms):
             var.trace_add("write", lambda *_args: self._update_stats())
 
-    def _center_window(self) -> None:
+    def _fit_and_center_window(self) -> None:
+        """按系统 DPI 与控件实际所需尺寸自适应窗口大小，避免高分屏裁切底部内容。"""
         self.root.update_idletasks()
-        w = self.root.winfo_width()
-        h = self.root.winfo_height()
+        dpi = float(self.root.winfo_fpixels("1i"))
+        scale = max(1.0, dpi / 96.0)
+
+        req_w = self.root.winfo_reqwidth()
+        req_h = self.root.winfo_reqheight()
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
-        x = max(0, (sw - w) // 2)
-        y = max(0, (sh - h) // 2)
-        self.root.geometry(f"{w}x{h}+{x}+{y}")
+
+        target_w = min(int(sw * 0.90), max(int(760 * scale), req_w + int(24 * scale)))
+        target_h = min(int(sh * 0.86), max(int(660 * scale), req_h + int(24 * scale)))
+
+        min_w = min(target_w, req_w)
+        min_h = min(target_h, req_h)
+
+        x = max(0, (sw - target_w) // 2)
+        y = max(0, (sh - target_h) // 2)
+        self.root.minsize(min_w, min_h)
+        self.root.geometry(f"{target_w}x{target_h}+{x}+{y}")
 
     def _apply_topmost(self) -> None:
         self.root.attributes("-topmost", bool(self.var_topmost.get()))
@@ -496,7 +518,7 @@ class AutoTyperApp:
             return max(low, min(val, high))
 
         return TypingConfig(
-            interval_ms=safe_int(self.var_interval_ms, 35, 0, 2000),
+            interval_ms=safe_int(self.var_interval_ms, 45, 0, 2000),
             jitter_percent=safe_int(self.var_jitter_pct, 20, 0, 60),
             newline_extra_ms=safe_int(self.var_newline_ms, 80, 0, 2000),
             countdown_seconds=safe_int(self.var_countdown_s, 3, 0, 15),
@@ -504,6 +526,7 @@ class AutoTyperApp:
             strip_leading_indent=bool(self.var_strip_indent.get()),
             shift_enter_for_newline=bool(self.var_shift_enter.get()),
             physical_mode=bool(self.var_physical_mode.get()),
+            sync_window=bool(self.var_sync_window.get()),
             esc_emergency_stop=bool(self.var_esc_stop.get()),
         )
 
@@ -585,8 +608,10 @@ class AutoTyperApp:
     def _show_macro_help(self) -> None:
         win = tk.Toplevel(self.root)
         win.title("按键指令语法说明")
-        win.geometry("540x430")
-        win.resizable(False, False)
+        dpi = float(self.root.winfo_fpixels("1i"))
+        scale = max(1.0, dpi / 96.0)
+        win.geometry(f"{int(560 * scale)}x{int(450 * scale)}")
+        win.resizable(True, True)
         win.transient(self.root)
         if self.var_topmost.get():
             win.attributes("-topmost", True)

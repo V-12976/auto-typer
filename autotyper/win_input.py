@@ -2,15 +2,18 @@
 
 特点：
 1. 默认采用 KEYEVENTF_UNICODE 直接注入 UTF-16 编码，彻底摆脱中英文输入法和大小写锁定干扰；
-2. 完整支持中文、英文、标点、符号、Emoji（UTF-16 代理对）；
-3. 支持全部常见功能键、方向键、F1-F12 及 Ctrl/Shift/Alt/Win 组合键；
-4. 提供“物理按键兼容模式”，适配极少数忽略 Unicode 注入的远程桌面或老旧窗口。
+2. 拆分按下（KEYDOWN）与抬起（KEYUP），并在每次注入后通过 WM_NULL 与目标窗口消息循环同步，
+   彻底避免 Windows VK_PACKET 单槽缓存被下一字符覆盖导致的重复字/乱码/丢字问题；
+3. 完整支持中文、英文、标点、符号、Emoji（UTF-16 代理对）；
+4. 支持全部常见功能键、方向键、F1-F12 及 Ctrl/Shift/Alt/Win 组合键；
+5. 提供“物理按键兼容模式”，适配极少数忽略 Unicode 注入的远程桌面或老旧窗口。
 """
 
 from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+import time
 from typing import Iterable, Sequence
 
 # Win32 常量
@@ -22,6 +25,10 @@ KEYEVENTF_UNICODE = 0x0004
 KEYEVENTF_SCANCODE = 0x0008
 
 MAPVK_VK_TO_VSC = 0
+
+WM_NULL = 0x0000
+SMTO_NORMAL = 0x0000
+SMTO_ABORTIFHUNG = 0x0002
 
 # 常用虚拟键码（Virtual-Key Codes）
 VK_CODES: dict[str, int] = {
@@ -118,6 +125,7 @@ MODIFIER_VKS: tuple[int, ...] = (
 )
 
 ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+DWORD_PTR = ULONG_PTR
 
 
 class MOUSEINPUT(ctypes.Structure):
@@ -164,6 +172,20 @@ class INPUT(ctypes.Structure):
     ]
 
 
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND),
+        ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND),
+        ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND),
+        ("hwndCaret", wintypes.HWND),
+        ("rcCaret", wintypes.RECT),
+    ]
+
+
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
 
 _user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
@@ -181,6 +203,26 @@ _user32.GetKeyState.restype = ctypes.c_short
 _user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
 _user32.GetAsyncKeyState.restype = ctypes.c_short
 
+_user32.GetForegroundWindow.argtypes = ()
+_user32.GetForegroundWindow.restype = wintypes.HWND
+
+_user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+_user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+_user32.GetGUIThreadInfo.argtypes = (wintypes.DWORD, ctypes.POINTER(GUITHREADINFO))
+_user32.GetGUIThreadInfo.restype = wintypes.BOOL
+
+_user32.SendMessageTimeoutW.argtypes = (
+    wintypes.HWND,
+    wintypes.UINT,
+    wintypes.WPARAM,
+    wintypes.LPARAM,
+    wintypes.UINT,
+    wintypes.UINT,
+    ctypes.POINTER(DWORD_PTR),
+)
+_user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+
 
 def is_key_pressed(vk: int) -> bool:
     """检查某个虚拟键当前是否处于按下状态。"""
@@ -190,6 +232,42 @@ def is_key_pressed(vk: int) -> bool:
 def is_capslock_on() -> bool:
     """检查大写锁定（CapsLock）是否处于开启状态。"""
     return bool(_user32.GetKeyState(VK_CODES["CAPSLOCK"]) & 0x0001)
+
+
+def get_target_hwnd() -> int:
+    """获取当前前台焦点的目标窗口句柄，用于消息队列同步。"""
+    fg = _user32.GetForegroundWindow()
+    if not fg:
+        return 0
+    pid = wintypes.DWORD(0)
+    tid = _user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+    if tid:
+        info = GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(GUITHREADINFO)
+        if _user32.GetGUIThreadInfo(tid, ctypes.byref(info)):
+            if info.hwndFocus:
+                return int(info.hwndFocus)
+            if info.hwndActive:
+                return int(info.hwndActive)
+    return int(fg)
+
+
+def sync_target_window(timeout_ms: int = 300) -> bool:
+    """向前台目标窗口发送 WM_NULL 同步屏障，等待其消息循环响应完成。"""
+    hwnd = get_target_hwnd()
+    if not hwnd:
+        return False
+    result = DWORD_PTR(0)
+    ret = _user32.SendMessageTimeoutW(
+        hwnd,
+        WM_NULL,
+        0,
+        0,
+        SMTO_ABORTIFHUNG | SMTO_NORMAL,
+        timeout_ms,
+        ctypes.byref(result),
+    )
+    return bool(ret)
 
 
 def _make_vk_input(vk: int, key_up: bool = False) -> INPUT:
@@ -242,7 +320,30 @@ def _send_inputs(events: Sequence[INPUT]) -> int:
 class WindowsKeySender:
     """Windows 键盘输入执行器。"""
 
-    def send_unicode_char(self, ch: str) -> None:
+    def __init__(self, *, key_hold_ms: int = 12, sync_timeout_ms: int = 300) -> None:
+        self._key_hold_s = max(0.0, key_hold_ms / 1000.0)
+        self._sync_timeout_ms = max(50, sync_timeout_ms)
+
+    def _sync(self, enabled: bool) -> None:
+        if enabled:
+            sync_target_window(self._sync_timeout_ms)
+
+    def _send_unicode_unit(self, code_unit: int, *, sync_window: bool) -> None:
+        """发送单个 UTF-16 码元：分离按下/抬起并同步目标窗口消息队列，避免 VK_PACKET 覆盖或丢字。"""
+        _send_inputs((_make_unicode_input(code_unit, False),))
+        if sync_window:
+            self._sync(True)
+            if self._key_hold_s > 0:
+                time.sleep(self._key_hold_s)
+            self._sync(True)
+        elif self._key_hold_s > 0:
+            time.sleep(self._key_hold_s)
+
+        _send_inputs((_make_unicode_input(code_unit, True),))
+        if sync_window:
+            self._sync(True)
+
+    def send_unicode_char(self, ch: str, *, sync_window: bool = True) -> None:
         """通过 KEYEVENTF_UNICODE 发送任意单个 Unicode 字符（含中文与 Emoji 代理对）。"""
         if not ch:
             return
@@ -251,29 +352,20 @@ class WindowsKeySender:
             int.from_bytes(utf16[i : i + 2], "little")
             for i in range(0, len(utf16), 2)
         ]
-        if len(code_units) == 1:
-            u = code_units[0]
-            _send_inputs((_make_unicode_input(u, False), _make_unicode_input(u, True)))
-        else:
-            # 代理对（如 Emoji）：高代理按下、低代理按下、高代理抬起、低代理抬起
-            events = [
-                _make_unicode_input(u, False) for u in code_units
-            ] + [
-                _make_unicode_input(u, True) for u in code_units
-            ]
-            _send_inputs(events)
+        for u in code_units:
+            self._send_unicode_unit(u, sync_window=sync_window)
 
-    def send_physical_char(self, ch: str) -> None:
+    def send_physical_char(self, ch: str, *, sync_window: bool = True) -> None:
         """物理按键兼容模式：对 ASCII 字符按虚拟键发送，非 ASCII 自动回退到 Unicode 注入。"""
         if not ch:
             return
         if ord(ch) > 0x7F:
-            self.send_unicode_char(ch)
+            self.send_unicode_char(ch, sync_window=sync_window)
             return
 
         res = _user32.VkKeyScanW(ch)
         if res == -1:
-            self.send_unicode_char(ch)
+            self.send_unicode_char(ch, sync_window=sync_window)
             return
 
         vk = res & 0xFF
@@ -291,34 +383,57 @@ class WindowsKeySender:
         if shift_state & 0x04:
             modifiers.append(VK_CODES["ALT"])
 
-        self.send_key_combo((*modifiers, vk))
+        self.send_key_combo((*modifiers, vk), sync_window=sync_window)
 
-    def send_char(self, ch: str, physical_mode: bool = False) -> None:
+    def send_char(
+        self,
+        ch: str,
+        physical_mode: bool = False,
+        sync_window: bool = True,
+    ) -> None:
         """发送普通字符（自动处理换行、制表符与模式选择）。"""
         if ch == "\n":
-            self.send_vk(VK_CODES["ENTER"])
+            self.send_vk(VK_CODES["ENTER"], sync_window=sync_window)
         elif ch == "\t":
-            self.send_vk(VK_CODES["TAB"])
+            self.send_vk(VK_CODES["TAB"], sync_window=sync_window)
         elif physical_mode:
-            self.send_physical_char(ch)
+            self.send_physical_char(ch, sync_window=sync_window)
         else:
-            self.send_unicode_char(ch)
+            self.send_unicode_char(ch, sync_window=sync_window)
 
-    def send_vk(self, vk: int) -> None:
+    def send_vk(self, vk: int, *, sync_window: bool = True) -> None:
         """按下并释放单个虚拟键。"""
-        _send_inputs((_make_vk_input(vk, False), _make_vk_input(vk, True)))
+        _send_inputs((_make_vk_input(vk, False),))
+        if self._key_hold_s > 0:
+            time.sleep(min(self._key_hold_s, 0.010))
+        _send_inputs((_make_vk_input(vk, True),))
+        self._sync(sync_window)
 
-    def send_key_combo(self, vks: Iterable[int]) -> None:
-        """按顺序按下组合键，再逆序释放，并在异常时确保释放修饰键。"""
+    def send_key_combo(
+        self, vks: Iterable[int], *, sync_window: bool = True
+    ) -> None:
+        """按顺序按下组合键，保持极短时间后逆序释放。"""
         vk_list = list(vks)
         if not vk_list:
             return
         if len(vk_list) == 1:
-            self.send_vk(vk_list[0])
+            self.send_vk(vk_list[0], sync_window=sync_window)
             return
-        events = [_make_vk_input(vk, False) for vk in vk_list]
-        events.extend(_make_vk_input(vk, True) for vk in reversed(vk_list))
-        _send_inputs(events)
+
+        modifiers = vk_list[:-1]
+        main_key = vk_list[-1]
+
+        _send_inputs([_make_vk_input(vk, False) for vk in modifiers])
+        if self._key_hold_s > 0:
+            time.sleep(min(self._key_hold_s * 0.5, 0.006))
+        _send_inputs((_make_vk_input(main_key, False),))
+        if self._key_hold_s > 0:
+            time.sleep(min(self._key_hold_s, 0.010))
+        _send_inputs((_make_vk_input(main_key, True),))
+        if self._key_hold_s > 0:
+            time.sleep(min(self._key_hold_s * 0.5, 0.006))
+        _send_inputs([_make_vk_input(vk, True) for vk in reversed(modifiers)])
+        self._sync(sync_window)
 
     def release_modifiers(self) -> None:
         """安全释放所有修饰键，防止异常中断后出现卡键。"""

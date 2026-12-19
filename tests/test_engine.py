@@ -12,10 +12,14 @@ class FakeSender:
         self.events: list[tuple[str, object]] = []
         self.released_count = 0
 
-    def send_char(self, ch: str, physical_mode: bool = False) -> None:
+    def send_char(
+        self, ch: str, physical_mode: bool = False, sync_window: bool = True
+    ) -> None:
         self.events.append(("char", ch, physical_mode))
 
-    def send_key_combo(self, vks: tuple[int, ...]) -> None:
+    def send_key_combo(
+        self, vks: tuple[int, ...], *, sync_window: bool = True
+    ) -> None:
         self.events.append(("combo", vks))
 
     def release_modifiers(self) -> None:
